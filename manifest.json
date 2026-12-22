@@ -1,0 +1,9 @@
+{
+  "url": "https://IHR-SERVER/tc-koordinaten-export/index.html",
+  "title": "Koordinaten-Export",
+  "icon": "https://IHR-SERVER/tc-koordinaten-export/icon.png",
+  "description": "Exportiert Messpunkte aus dem 3D Viewer als CSV",
+  "extensionType": [
+    "3dviewer"
+  ]
+}

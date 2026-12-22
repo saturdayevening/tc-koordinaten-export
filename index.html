@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Koordinaten-Export</title>
+<style>
+ body{font:13px system-ui,sans-serif;margin:10px;color:#222}
+ label{display:flex;justify-content:space-between;margin:4px 0;gap:8px}
+ select,input[type=text]{width:55%}
+ button{margin:4px 4px 4px 0;padding:6px 10px;cursor:pointer}
+ table{border-collapse:collapse;width:100%;margin-top:8px}
+ td,th{border-bottom:1px solid #ddd;padding:3px;text-align:right;white-space:nowrap}
+ #wrap{overflow:auto;max-height:45vh}
+ textarea{width:100%;height:90px;display:none}
+</style>
+</head>
+<body>
+<label>Quelle <select id="src">
+ <option value="points">Einzelpunkte</option>
+ <option value="lines">Distanzmessungen (Start/Ende)</option>
+ <option value="all">Beides</option>
+</select></label>
+<label>Punktpräfix <input type="text" id="prefix" value="P"></label>
+<label>Startnummer <input type="text" id="start" value="1"></label>
+<label>Trennzeichen <select id="sep">
+ <option value=";">Semikolon</option><option value=",">Komma</option><option value="tab">Tabulator</option>
+</select></label>
+<button id="load" disabled>Aktualisieren</button>
+<button id="save" disabled>CSV speichern</button>
+<button id="copy" disabled>Kopieren</button>
+<div id="status">Verbinde mit Trimble Connect ...</div>
+<div id="wrap"><table id="tbl"></table></div>
+<textarea id="out" readonly></textarea>
+
+<script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const HEAD = ["PunktNr","E","N","H","Art"];
+let API, rows = [], timer, run = 0;
+
+// Viewer liefert Millimeter, Export in Meter
+const m = mm => (mm / 1000).toFixed(3);
+
+async function load() {
+  const current = ++run;
+  try {
+    const src = $("src").value, picks = [];
+    if (src !== "lines") {
+      for (const p of await API.markup.getSinglePointMarkups())
+        picks.push([p.start, "Einzelpunkt"]);
+    }
+    if (src !== "points") {
+      for (const l of await API.markup.getMeasurementMarkups())
+        picks.push([l.start, "Distanz Start"], [l.end, "Distanz Ende"]);
+    }
+    if (current !== run) return;   // neuere Abfrage läuft bereits
+    const prefix = $("prefix").value, first = parseInt($("start").value, 10) || 1;
+    rows = picks.filter(([p]) => p).map(([p, art], i) =>
+      [prefix + (first + i), m(p.positionX), m(p.positionY), m(p.positionZ), art]);
+    render();
+    $("status").textContent = rows.length + " Punkt(e), Koordinaten in m";
+  } catch (e) {
+    rows = []; render();
+    $("status").textContent = "Fehler beim Lesen: " + (e.message || e);
+  }
+}
+
+function render() {
+  const t = $("tbl");
+  t.textContent = "";
+  [HEAD, ...rows].forEach((r, i) => {
+    const tr = t.insertRow();
+    r.forEach(v => {
+      const c = document.createElement(i ? "td" : "th");
+      c.textContent = v;
+      tr.appendChild(c);
+    });
+  });
+  $("save").disabled = $("copy").disabled = !rows.length;
+  $("out").style.display = "none";
+}
+
+function csv() {
+  const s = $("sep").value === "tab" ? "\t" : $("sep").value;
+  const esc = v => (v.includes(s) || /["\r\n]/.test(v)) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  return [HEAD, ...rows].map(r => r.map(esc).join(s)).join("\r\n") + "\r\n";
+}
+
+$("save").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv()], {type: "text/csv;charset=utf-8"}));
+  a.download = "koordinaten_" + new Date().toISOString().slice(0, 10) + ".csv";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+$("copy").onclick = async () => {
+  const text = csv();
+  try {
+    await navigator.clipboard.writeText(text);
+    $("status").textContent = "In die Zwischenablage kopiert.";
+  } catch (e) {
+    $("out").value = text;
+    $("out").style.display = "block";
+    $("out").select();
+    $("status").textContent = "Bitte mit Ctrl+C kopieren.";
+  }
+};
+
+$("load").onclick = load;
+["src", "prefix", "start"].forEach(id => $(id).onchange = () => API && load());
+
+(async () => {
+  try {
+    API = await TrimbleConnectWorkspace.connect(window.parent, event => {
+      if (event === "viewer.onMarkupChanged" && API) {
+        clearTimeout(timer);
+        timer = setTimeout(load, 300);
+      }
+    }, 30000);
+    $("load").disabled = false;
+    await load();
+  } catch (e) {
+    $("status").textContent = "Keine Verbindung. Bitte als Erweiterung im 3D Viewer öffnen. " + (e.message || e);
+  }
+})();
+</script>
+</body>
+</html>
