@@ -1,7 +1,7 @@
 {
-  "url": "https://IHR-SERVER/tc-koordinaten-export/index.html",
+  "url": "https://saturdayevening.github.io/trimble-export/index.html",
   "title": "Koordinaten-Export",
-  "icon": "https://IHR-SERVER/tc-koordinaten-export/icon.png",
+  "icon": ""https://saturdayevening.github.io/trimble-export/icon.png",
   "description": "Exportiert Messpunkte aus dem 3D Viewer als CSV",
   "extensionType": [
     "3dviewer"
