@@ -13,6 +13,8 @@
  td,th{border-bottom:1px solid #ddd;padding:3px;text-align:right;white-space:nowrap}
  #wrap{overflow:auto;max-height:45vh}
  textarea{width:100%;height:90px;display:none}
+ select:disabled,input:disabled{cursor:not-allowed;opacity:.5}
+ label.off{color:#999}
  fieldset{margin-top:10px;border:1px solid #ccc}
  #folders{max-height:25vh;overflow:auto;margin:4px 0}
  #folders button{display:block;width:100%;text-align:left;margin:2px 0}
@@ -32,6 +34,7 @@
 <label>Kommastellen <select id="dec">
  <option>0</option><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option>
 </select></label>
+<label>In Trimble Access verwenden <input type="checkbox" id="access" checked></label>
 <label>Kopfzeile <input type="checkbox" id="header"></label>
 <label>Trennzeichen <select id="sep">
  <option value=";">Semikolon</option><option value=",">Komma</option><option value="tab">Tabulator</option>
@@ -61,7 +64,7 @@
  <div id="wrap"><table id="tbl"></table></div>
 </fieldset>
 
-<footer style="margin-top:12px;color:#777;font-size:11px">Stand: 23.12.2026 15:45</footer>
+<footer style="margin-top:12px;color:#777;font-size:11px">Stand: 23.12.2026 16:22</footer>
 
 <script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
 <script>
@@ -121,7 +124,7 @@ function csv() {
 
 $("save").onclick = () => {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv()], {type: "text/csv;charset=utf-8"}));
+  a.href = URL.createObjectURL(new Blob([($("access").checked ? "" : "\ufeff") + csv()], {type: "text/csv;charset=utf-8"}));
   a.download = "koordinaten_" + new Date().toISOString().slice(0, 10) + ".csv";
   document.body.appendChild(a);
   a.click();
@@ -143,7 +146,7 @@ $("copy").onclick = async () => {
 };
 
 // ---------- Ablage in Trimble Connect ----------
-let token = null, tokenWaiter = null, apiBase = null, trail = [], items = [], busy = false, navRun = 0;
+let projectId = null, token = null, tokenWaiter = null, apiBase = null, trail = [], items = [], busy = false, navRun = 0;
 const REGIONS = "https://app.connect.trimble.com/tc/api/2.0/regions";
 const say = t => $("upStatus").textContent = t;
 
@@ -186,6 +189,7 @@ async function initFiles() {
   let base = region["tc-api"] || "https://" + region.origin + "/tc/api/2.0/";
   if (base.startsWith("//")) base = "https:" + base;
   apiBase = base.replace(/\/+$/, "");
+  projectId = project.id;
   const details = await rest("/projects/" + encodeURIComponent(project.id));
   if (!details.rootId) throw new Error("Stammordner des Projekts nicht gefunden.");
   await openFolders([{id: details.rootId, name: project.name || "Projekt"}]);
@@ -244,18 +248,50 @@ async function sendFile(parentId, blob, name) {
     rest("/files/fs/commit", json({uploadId: init.uploadId})));
 }
 
+// ---------- Tag für die Synchronisation nach Trimble Access ----------
+const ACCESS_TAG = "TrimbleAccess.ProjectFile";
+const jsonPost = body => ({method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+
+// Die ID der neuen Datei über den Ordnerinhalt ermitteln (kurz warten, falls noch nicht sichtbar)
+async function findFileId(name) {
+  for (let i = 0; i < 5; i++) {
+    const f = items.find(x => String(x.type).toUpperCase() !== "FOLDER" && x.name.toLowerCase() === name.toLowerCase());
+    if (f) return f.id;
+    await new Promise(r => setTimeout(r, 1500));
+    await openFolders(trail);
+  }
+  throw new Error("Datei im Ordner nicht gefunden.");
+}
+
+async function addAccessTag(fileId) {
+  const data = await rest("/tags?projectId=" + encodeURIComponent(projectId));
+  const tags = Array.isArray(data) ? data : (data.items || data.data || []);
+  const tag = tags.find(t => t.label === ACCESS_TAG) ||
+    await rest("/tags", jsonPost({projectId, label: ACCESS_TAG}));
+  await rest("/tags/" + encodeURIComponent(tag.id) + "/objects", jsonPost([{id: fileId, objectType: "FILE"}]));
+}
+
 async function uploadBlob(blob, name) {
   if (busy) return;
   const folder = trail[trail.length - 1];
   if (items.some(i => i.name.toLowerCase() === name.toLowerCase()) &&
       !confirm('"' + name + '" existiert bereits. Trotzdem hochladen (neue Version)?')) return;
+  const useTag = $("access").checked;   // Stand beim Klick merken
   busy = true; updateUpload();
   try {
     await getToken();
     say("Lade " + name + " hoch ...");
     await sendFile(folder.id, blob, name);
     await openFolders(trail);
-    say(name + " wurde in " + folder.name + " abgelegt.");
+    const done = name + " wurde in " + folder.name + " abgelegt";
+    if (!useTag) return say(done + ".");
+    try {
+      say("Setze Tag " + ACCESS_TAG + " ...");
+      await addAccessTag(await findFileId(name));
+      say(done + " und mit " + ACCESS_TAG + " markiert.");
+    } catch (e) {
+      say(done + ", aber das Tag konnte nicht gesetzt werden: " + (e.message || e));
+    }
   } finally { busy = false; updateUpload(); }
 }
 
@@ -267,6 +303,27 @@ $("upload").onclick = () => guard(() => {
   return uploadBlob(new Blob([csv()], {type: "text/csv"}), name);
 });
 $("fname").value = "koordinaten_" + new Date().toISOString().slice(0, 10) + ".csv";
+
+// Trimble-Access-Modus: Komma als Trennzeichen, keine Kopfzeile, beides gesperrt
+let previous = {sep: $("sep").value, header: $("header").checked};
+function applyAccess() {
+  const on = $("access").checked;
+  if (on) {
+    $("sep").value = ",";
+    $("header").checked = false;
+  }
+  for (const id of ["sep", "header"]) {
+    $(id).disabled = on;
+    $(id).parentElement.classList.toggle("off", on);
+  }
+  $("out").style.display = "none";
+}
+$("access").onchange = () => {
+  if ($("access").checked) previous = {sep: $("sep").value, header: $("header").checked};
+  else { $("sep").value = previous.sep; $("header").checked = previous.header; }
+  applyAccess();
+};
+applyAccess();
 
 $("load").onclick = load;
 ["src", "prefix", "start", "dec"].forEach(id => $(id).onchange = () => API && load());
