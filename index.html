@@ -14,9 +14,11 @@
  #wrap{overflow:auto;max-height:45vh}
  textarea{width:100%;height:90px;display:none}
 </style>
- <p>Punkt- oder Lininemessungen im 3D Viewer durchführen.</p>
+
 </head>
 <body>
+  <p>Punkt- oder Lininemessungen im 3D Viewer durchführen.</p>
+  <p>ALLNAV AG, 23.12.2026</p>
 <label>Quelle <select id="src">
  <option value="points">Einzelpunkte</option>
  <option value="lines">Distanzmessungen (Start/Ende)</option>
@@ -32,7 +34,7 @@
 <button id="copy" disabled>Kopieren</button>
 <div id="status">Verbinde mit Trimble Connect ...</div>
 <div id="wrap"><table id="tbl"></table></div>
-  <p>ALLNAV AG, 23.12.2026</p>
+ 
 <textarea id="out" readonly></textarea>
 
 <script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
