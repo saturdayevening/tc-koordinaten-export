@@ -40,7 +40,6 @@
 <button id="save" disabled>CSV herunterladen</button>
 <button id="copy" disabled>In Zwischenablage speichern</button>
 <div id="status">Verbinde mit Trimble Connect ...</div>
-<div id="wrap"><table id="tbl"></table></div>
  
 <textarea id="out" readonly></textarea>
 
@@ -57,7 +56,12 @@
  <div id="upStatus"></div>
 </fieldset>
 
-<footer style="margin-top:12px;color:#777;font-size:11px">Stand: 23.12.2026 15:03</footer>
+<fieldset>
+ <legend>Punkttabelle</legend>
+ <div id="wrap"><table id="tbl"></table></div>
+</fieldset>
+
+<footer style="margin-top:12px;color:#777;font-size:11px">Stand: 23.12.2026 15:26</footer>
 
 <script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
 <script>
