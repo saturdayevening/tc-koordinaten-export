@@ -53,8 +53,6 @@
   <div id="folders"></div>
   <label>Dateiname <input type="text" id="fname"></label>
   <button id="upload" disabled>CSV hier ablegen</button>
-  <label>Vorhandene Datei <input type="file" id="file"></label>
-  <button id="uploadFile" disabled>Datei hier ablegen</button>
  </div>
  <div id="upStatus"></div>
 </fieldset>
@@ -165,7 +163,7 @@ async function getToken() {
 }
 
 async function rest(path, options = {}) {
-  const res = await fetch(apiBase + path, {...options, headers: {Authorization: "Bearer " + token}});
+  const res = await fetch(apiBase + path, {...options, headers: {...options.headers, Authorization: "Bearer " + token}});
   if (res.status === 401) { token = null; throw new Error("Sitzung abgelaufen, bitte erneut versuchen."); }
   if (!res.ok) throw new Error("HTTP " + res.status + " " + (await res.text()).slice(0, 200));
   return res.status === 204 ? null : res.json();
@@ -212,12 +210,32 @@ async function openFolders(next) {
 function updateUpload(loading) {
   const ready = !loading && !busy && trail.length > 0;
   $("upload").disabled = !ready || !rows.length;
-  $("uploadFile").disabled = !ready || !$("file").files.length;
 }
 
 async function guard(fn) {
   try { await fn(); }
   catch (e) { say("Fehler: " + (e.message || e)); updateUpload(); }
+}
+
+// Kennzeichnet, in welchem Schritt ein Fehler auftritt
+async function step(label, fn) {
+  try { return await fn(); }
+  catch (e) { throw new Error(label + ": " + (e.message || e)); }
+}
+
+// Upload in drei Schritten: anmelden, Inhalt übertragen, abschliessen
+async function sendFile(parentId, blob, name) {
+  const json = body => ({method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const init = await step("1 Upload anmelden", () =>
+    rest("/files/fs/initiate", json({parentId, parentType: "FOLDER", name})));
+  await step("2 Datei übertragen", async () => {
+    if (!init.uploadURL || !init.uploadId) throw new Error("Unerwartete Antwort: " + Object.keys(init).join(", "));
+    // Signierte URL: ohne Authorization-Header
+    const res = await fetch(init.uploadURL, {method: "PUT", body: await blob.arrayBuffer()});
+    if (!res.ok) throw new Error("HTTP " + res.status);
+  });
+  await step("3 Upload abschliessen", () =>
+    rest("/files/fs/commit", json({uploadId: init.uploadId})));
 }
 
 async function uploadBlob(blob, name) {
@@ -229,9 +247,7 @@ async function uploadBlob(blob, name) {
   try {
     await getToken();
     say("Lade " + name + " hoch ...");
-    const form = new FormData();
-    form.append("file", blob, name);
-    await rest("/files?parentId=" + encodeURIComponent(folder.id), {method: "POST", body: form});
+    await sendFile(folder.id, blob, name);
     await openFolders(trail);
     say(name + " wurde in " + folder.name + " abgelegt.");
   } finally { busy = false; updateUpload(); }
@@ -239,15 +255,10 @@ async function uploadBlob(blob, name) {
 
 $("connectFiles").onclick = () => guard(initFiles);
 $("up").onclick = () => guard(() => openFolders(trail.slice(0, -1)));
-$("file").onchange = () => updateUpload();
 $("upload").onclick = () => guard(() => {
   let name = $("fname").value.trim().replace(/[\\/:*?"<>|]/g, "_") || "koordinaten";
   if (!/\.csv$/i.test(name)) name += ".csv";
   return uploadBlob(new Blob([csv()], {type: "text/csv"}), name);
-});
-$("uploadFile").onclick = () => guard(() => {
-  const f = $("file").files[0];
-  return uploadBlob(f, f.name);
 });
 $("fname").value = "koordinaten_" + new Date().toISOString().slice(0, 10) + ".csv";
 
