@@ -13,6 +13,9 @@
  td,th{border-bottom:1px solid #ddd;padding:3px;text-align:right;white-space:nowrap}
  #wrap{overflow:auto;max-height:45vh}
  textarea{width:100%;height:90px;display:none}
+ fieldset{margin-top:10px;border:1px solid #ccc}
+ #folders{max-height:25vh;overflow:auto;margin:4px 0}
+ #folders button{display:block;width:100%;text-align:left;margin:2px 0}
 </style>
 
 </head>
@@ -24,8 +27,12 @@
  <option value="lines">Distanzmessungen (Start/Ende)</option>
  <option value="all">Beides</option>
 </select></label>
-<label>Punktpräfix <input type="text" id="prefix" value="P"></label>
+<label>Punktpräfix <input type="text" id="prefix" value=""></label>
 <label>Startnummer <input type="text" id="start" value="1"></label>
+<label>Kommastellen <select id="dec">
+ <option>0</option><option>1</option><option>2</option><option selected>3</option><option>4</option><option>5</option><option>6</option>
+</select></label>
+<label>Kopfzeile <input type="checkbox" id="header"></label>
 <label>Trennzeichen <select id="sep">
  <option value=";">Semikolon</option><option value=",">Komma</option><option value="tab">Tabulator</option>
 </select></label>
@@ -37,6 +44,21 @@
  
 <textarea id="out" readonly></textarea>
 
+<fieldset>
+ <legend>Ablage in Trimble Connect</legend>
+ <button id="connectFiles" disabled>Ordner wählen</button>
+ <div id="browser" hidden>
+  <div>Zielordner: <b id="path"></b></div>
+  <button id="up">Eine Ebene höher</button>
+  <div id="folders"></div>
+  <label>Dateiname <input type="text" id="fname"></label>
+  <button id="upload" disabled>CSV hier ablegen</button>
+  <label>Vorhandene Datei <input type="file" id="file"></label>
+  <button id="uploadFile" disabled>Datei hier ablegen</button>
+ </div>
+ <div id="upStatus"></div>
+</fieldset>
+
 <script src="https://components.connect.trimble.com/trimble-connect-workspace-api/index.js"></script>
 <script>
 const $ = id => document.getElementById(id);
@@ -44,7 +66,7 @@ const HEAD = ["PunktNr","E","N","H","Art"];
 let API, rows = [], timer, run = 0;
 
 // Viewer liefert Millimeter, Export in Meter
-const m = mm => (mm / 1000).toFixed(3);
+const m = mm => (mm / 1000).toFixed(Number($("dec").value));
 
 async function load() {
   const current = ++run;
@@ -82,13 +104,15 @@ function render() {
     });
   });
   $("save").disabled = $("copy").disabled = !rows.length;
+  updateUpload();
   $("out").style.display = "none";
 }
 
 function csv() {
   const s = $("sep").value === "tab" ? "\t" : $("sep").value;
   const esc = v => (v.includes(s) || /["\r\n]/.test(v)) ? '"' + v.replace(/"/g, '""') + '"' : v;
-  return [HEAD, ...rows].map(r => r.map(esc).join(s)).join("\r\n") + "\r\n";
+  const table = $("header").checked ? [HEAD, ...rows] : rows;
+  return table.map(r => r.map(esc).join(s)).join("\r\n") + "\r\n";
 }
 
 $("save").onclick = () => {
@@ -114,18 +138,132 @@ $("copy").onclick = async () => {
   }
 };
 
+// ---------- Ablage in Trimble Connect ----------
+let token = null, tokenWaiter = null, apiBase = null, trail = [], items = [], busy = false, navRun = 0;
+const REGIONS = "https://app.connect.trimble.com/tc/api/2.0/regions";
+const say = t => $("upStatus").textContent = t;
+
+function onToken(value) {
+  if (!value || value === "pending") return;
+  token = value === "denied" ? null : value;
+  if (tokenWaiter) { tokenWaiter(value); tokenWaiter = null; }
+}
+
+async function getToken() {
+  if (token) return;
+  let timeout;
+  const waiting = new Promise((resolve, reject) => {
+    tokenWaiter = resolve;
+    timeout = setTimeout(() => reject(new Error("Keine Freigabe erhalten.")), 120000);
+  });
+  say("Bitte den Zugriff in Trimble Connect erlauben ...");
+  onToken(await API.extension.requestPermission("accesstoken"));
+  try {
+    if (!token && tokenWaiter) await waiting;
+  } finally { clearTimeout(timeout); tokenWaiter = null; }
+  if (!token) throw new Error("Zugriff verweigert. Freigabe in den Einstellungen der Erweiterung ändern.");
+}
+
+async function rest(path, options = {}) {
+  const res = await fetch(apiBase + path, {...options, headers: {Authorization: "Bearer " + token}});
+  if (res.status === 401) { token = null; throw new Error("Sitzung abgelaufen, bitte erneut versuchen."); }
+  if (!res.ok) throw new Error("HTTP " + res.status + " " + (await res.text()).slice(0, 200));
+  return res.status === 204 ? null : res.json();
+}
+
+async function initFiles() {
+  await getToken();
+  const project = await API.project.getProject();
+  const res = await fetch(REGIONS);
+  if (!res.ok) throw new Error("Regionen nicht lesbar (HTTP " + res.status + ")");
+  const norm = v => String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const region = (await res.json()).find(r => norm(r.location) === norm(project.location));
+  if (!region) throw new Error("Unbekannte Projektregion: " + project.location);
+  let base = region["tc-api"] || "https://" + region.origin + "/tc/api/2.0/";
+  if (base.startsWith("//")) base = "https:" + base;
+  apiBase = base.replace(/\/+$/, "");
+  const details = await rest("/projects/" + encodeURIComponent(project.id));
+  if (!details.rootId) throw new Error("Stammordner des Projekts nicht gefunden.");
+  await openFolders([{id: details.rootId, name: project.name || "Projekt"}]);
+}
+
+async function openFolders(next) {
+  const current = ++navRun;
+  items = []; updateUpload(true);
+  say("Lade Ordner ...");
+  const data = await rest("/folders/" + encodeURIComponent(next[next.length - 1].id) + "/items");
+  if (current !== navRun) return;
+  trail = next;
+  items = Array.isArray(data) ? data : (data.items || data.data || []);
+  $("path").textContent = trail.map(f => f.name).join(" / ");
+  $("up").disabled = trail.length < 2;
+  $("folders").textContent = "";
+  for (const f of items.filter(i => String(i.type).toUpperCase() === "FOLDER")) {
+    const b = document.createElement("button");
+    b.textContent = "📁 " + f.name;
+    b.onclick = () => guard(() => openFolders([...trail, f]));
+    $("folders").appendChild(b);
+  }
+  $("browser").hidden = false;
+  say("");
+  updateUpload();
+}
+
+function updateUpload(loading) {
+  const ready = !loading && !busy && trail.length > 0;
+  $("upload").disabled = !ready || !rows.length;
+  $("uploadFile").disabled = !ready || !$("file").files.length;
+}
+
+async function guard(fn) {
+  try { await fn(); }
+  catch (e) { say("Fehler: " + (e.message || e)); updateUpload(); }
+}
+
+async function uploadBlob(blob, name) {
+  if (busy) return;
+  const folder = trail[trail.length - 1];
+  if (items.some(i => i.name.toLowerCase() === name.toLowerCase()) &&
+      !confirm('"' + name + '" existiert bereits. Trotzdem hochladen (neue Version)?')) return;
+  busy = true; updateUpload();
+  try {
+    await getToken();
+    say("Lade " + name + " hoch ...");
+    const form = new FormData();
+    form.append("file", blob, name);
+    await rest("/files?parentId=" + encodeURIComponent(folder.id), {method: "POST", body: form});
+    await openFolders(trail);
+    say(name + " wurde in " + folder.name + " abgelegt.");
+  } finally { busy = false; updateUpload(); }
+}
+
+$("connectFiles").onclick = () => guard(initFiles);
+$("up").onclick = () => guard(() => openFolders(trail.slice(0, -1)));
+$("file").onchange = () => updateUpload();
+$("upload").onclick = () => guard(() => {
+  let name = $("fname").value.trim().replace(/[\\/:*?"<>|]/g, "_") || "koordinaten";
+  if (!/\.csv$/i.test(name)) name += ".csv";
+  return uploadBlob(new Blob([csv()], {type: "text/csv"}), name);
+});
+$("uploadFile").onclick = () => guard(() => {
+  const f = $("file").files[0];
+  return uploadBlob(f, f.name);
+});
+$("fname").value = "koordinaten_" + new Date().toISOString().slice(0, 10) + ".csv";
+
 $("load").onclick = load;
-["src", "prefix", "start"].forEach(id => $(id).onchange = () => API && load());
+["src", "prefix", "start", "dec"].forEach(id => $(id).onchange = () => API && load());
 
 (async () => {
   try {
-    API = await TrimbleConnectWorkspace.connect(window.parent, event => {
+    API = await TrimbleConnectWorkspace.connect(window.parent, (event, args) => {
+      if (event === "extension.accessToken") onToken(args && args.data);
       if (event === "viewer.onMarkupChanged" && API) {
         clearTimeout(timer);
         timer = setTimeout(load, 300);
       }
     }, 30000);
-    $("load").disabled = false;
+    $("load").disabled = $("connectFiles").disabled = false;
     await load();
   } catch (e) {
     $("status").textContent = "Keine Verbindung. Bitte als Erweiterung im 3D Viewer öffnen. " + (e.message || e);
