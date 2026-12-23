@@ -1,6 +1,6 @@
 {
   "url": "https://saturdayevening.github.io/tc-koordinaten-export/index.html",
-  "title": "Koordinaten-Export",
+  "title": "Punktexport als CSV",
   "icon": "https://saturdayevening.github.io/tc-koordinaten-export/icon.png",
   "description": "Exportiert Messpunkte aus dem 3D Viewer als CSV",
   "extensionType": [
